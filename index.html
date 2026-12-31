@@ -1,0 +1,99 @@
+<!DOCTYPE html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>claude-mem 展示站 — thedotmack/claude-mem</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,"Noto Sans TC",sans-serif;background:#10141f;color:#e8eaf6;line-height:1.6}
+a{color:#8ab4ff}.banner{background:#fff3cd;color:#664d03;padding:14px 20px;font-weight:600}
+header{padding:28px 20px;background:linear-gradient(135deg,#004d40,#1a237e)}h1{margin:0;font-size:32px}
+main{max-width:1100px;margin:auto;padding:20px}.card{background:#1a2033;border:1px solid #334;border-radius:14px;padding:18px;margin:16px 0}
+input,select,textarea{width:100%;padding:10px;border-radius:8px;border:1px solid #445;background:#0d1020;color:#fff;margin:6px 0}
+button{background:#00897b;color:#fff;border:0;padding:10px 16px;border-radius:8px;cursor:pointer;margin:4px}button.alt{background:#26304f}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:12px}.item{background:#12172b;border:1px solid #334;border-radius:12px;padding:14px}
+pre{background:#05070f;padding:14px;border-radius:10px;overflow:auto;white-space:pre-wrap}.tag{display:inline-block;background:#00695c;padding:2px 8px;border-radius:20px;font-size:12px;margin:2px}
+table{width:100%;border-collapse:collapse}td,th{border-bottom:1px solid #334;padding:8px;text-align:left;vertical-align:top}
+.ok{color:#81c784}.mock{color:#ffb74d}.sub2{color:#64b5f6}.blocked{color:#e57373}.small{font-size:13px;opacity:.85}
+</style></head><body>
+<div class="banner">⚠️ 誠實標示：這是 Muse 依原版 README 重現的學習展示站，不是原作者官方站，也不是 BB 本人作品。本頁用瀏覽器 localStorage 真存記憶、真搜尋、真模擬跨會話注入；原版的 hooks 自動擷取、worker 服務、SQLite/Chroma、AI observer 壓縮、雲端同步無法在單檔網頁執行，標為 mock／blocked。原專案：<a href="https://github.com/thedotmack/claude-mem">github.com/thedotmack/claude-mem</a>（任務給定 124,515 星，Apache-2.0）</div>
+<header><h1>Claude-Mem</h1><p>你的 coding agent 每個會話都失憶，Claude-Mem 替它記住。旁邊跑第二個 agent 做筆記，下個會話先給精簡索引，需要時才拉細節。</p>
+<p><span class="tag">Claude Code</span><span class="tag">Codex</span><span class="tag">Cursor</span><span class="tag">OpenCode</span><span class="tag">OpenClaw</span><span class="tag">Gemini</span><span class="tag">Copilot</span><span class="tag">+11 agents</span></p></header>
+<main>
+<section class="card"><h2>運作原理（3 步）</h2><div class="grid">
+<div class="item"><b>1. Agent 工作</b><p>Hooks 把每次工具呼叫（讀、改、跑）交給本機 worker。</p></div>
+<div class="item"><b>2. Observer 做筆記</b><p>第二個 agent 把活動壓成短 observations，會話結束寫 summary。</p></div>
+<div class="item"><b>3. 下個會話注入</b><p>新會話拿到相關觀察的精簡索引，細節按需取回（progressive disclosure）。</p></div></div>
+<p class="small">架構：hooks（SessionStart/UserPromptSubmit/PostToolUse/Stop/SessionEnd 等）→ Bun worker HTTP 服務 → observer 模型 → SQLite（~/.claude-mem/claude-mem.db）＋語意/關鍵字索引 → context 注入＋MCP 搜尋＋Web Viewer（My Work /viewer）。</p></section>
+
+<section class="card"><h2>① 記憶庫（真新增／真保存，重新整理不消失）</h2>
+<label>專案<input id="proj" value="my-project"></label>
+<label>類型<select id="type"><option>decision 決策</option><option>bugfix 修復</option><option>discovery 發現</option><option>feature 功能</option><option>security_alert 安全</option><option>sensitive 敏感</option></select></label>
+<label>觀察內容<textarea id="obs" rows="3">我們選 SQLite WAL mode 做本機持久化，因為讀寫可並行。</textarea></label>
+<p class="small">試試在內容中包 <code>&lt;private&gt;密碼123&lt;/private&gt;</code>：原版會在儲存前移除，本頁也真移除。</p>
+<button onclick="addObs()">＋ 新增 observation（save_memory）</button>
+<button class="alt" onclick="seed()">載入範例記憶</button>
+<button class="alt" onclick="exportJSON()">匯出 JSON</button>
+<label class="small">匯入 JSON<input type="file" id="imp" accept=".json" onchange="importJSON(event)"></label>
+<p id="stats"></p><div id="list" class="grid"></div></section>
+
+<section class="card"><h2>② mem-search 三層搜尋（真搜尋＋token 成本顯示）</h2>
+<p class="small">原版 MCP 三步：<code>search</code> 精簡索引（~50–100 tokens/筆）→ <code>timeline</code> 時間軸上下文 → <code>get_observations</code> 只拉選定 ID 全文（~500–1000 tokens/筆）。索引約全文 1/10 大小。</p>
+<input id="q" placeholder="搜尋：SQLite、決策、bug…" value="SQLite">
+<button onclick="doSearch()">第1層 search 索引</button><button class="alt" onclick="doTimeline()">第2層 timeline</button>
+<pre id="searchOut">尚未搜尋</pre><div id="detail"></div></section>
+
+<section class="card"><h2>③ 跨會話模擬（30 秒證明）</h2>
+<p class="small">照原版 proof：會話 A 存筆記 → 開新會話 B → 搜尋找回。本頁真用同一記憶庫驗證。</p>
+<button onclick="startSession()">▶ 開始新會話（注入記憶索引）</button>
+<button class="alt" onclick="endSession()">■ 結束會話（產生 summary）</button>
+<pre id="sessionOut">尚未開始。提示：先在上方新增一筆記憶，再開始新會話看注入內容。</pre></section>
+
+<section class="card"><h2>④ 安裝指令產生器</h2>
+<select id="agent" onchange="installCmd()"><option value="npx">通用（自動偵測 agents）</option><option value="plugin">Claude Code plugin marketplace</option><option value="opencode">OpenCode</option><option value="openclaw">OpenClaw Gateway</option><option value="mcp">任意 MCP client（本機 stdio）</option><option value="hosted">Hosted MCP（cmem.ai）</option></select>
+<pre id="installOut"></pre>
+<p class="small">注意原版警告：<code>npm install -g claude-mem</code> 只裝 SDK，不註冊 hooks、不起 worker。記憶預設存本機 ~/.claude-mem，Cloud Sync 為 opt-in（試用後 $12/月）。</p></section>
+
+<section class="card"><h2>⑤ My Work 檢視（子集示意）</h2>
+<div class="grid" id="mywork"></div>
+<p class="small">原版 worker 首頁 My Work 有 Focus areas／Requests／Review Stack／My Rules／Find work／Workspace／Machine and sync，Memory 在 /viewer。本頁以即時統計子集呈現，完整 UI 為 mock。</p></section>
+
+<section class="card"><h2>覆蓋對照表（編號盤點）</h2><table><tr><th>#</th><th>原版項目</th><th>狀態</th></tr><tbody id="cov"></tbody></table></section>
+</main>
+<script>
+const KEY='claude-mem-showcase-v1';let db=JSON.parse(localStorage.getItem(KEY)||'[]');let sessionNo=+(localStorage.getItem(KEY+'-sess')||0);let lastHits=[];
+const COV=[["跨會話持久記憶＋新會話注入精簡索引","已做","localStorage 真保存，③真注入"],["save_memory 新增 observation＋引用 ID","已做","①真新增，每筆有 ID"],["mem-search 三層：search→timeline→get_observations","已做","②真搜尋＋token 估算"],["<private> 標籤儲存前移除","已做","新增時真剝除"],["30 秒證明流程（存→新會話→搜回）","已做","③可完整走一遍"],["匯出/匯入記憶 JSON、刪除/forget","已做","①真運作"],["安裝：npx install / plugin / --ide / OpenClaw / MCP","已做","④真產生指令字串"],["My Work 檢視（Focus/Requests/Rules…）","子集","即時統計示意，非完整 UI"],["Hooks 自動擷取工具呼叫（SessionStart 等）","blocked","需真 agent hooks，網頁無法"],["Worker 服務（Bun）＋SQLite/Chroma＋observer AI 壓縮","blocked","需本機服務與模型"],["Cloud Sync / TeamBrain / /me / Replay 2026","mock","僅文字說明，未連雲端"],["Copilot CLI 等僅搜尋不記錄的 agent 差異","子集","標籤與說明呈現"]];
+function save(){localStorage.setItem(KEY,JSON.stringify(db));render()}
+function esc(s){return String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]))}
+function stripPrivate(s){return s.replace(/<private>[\s\S]*?<\/private>/gi,'[private 已移除]')}
+function addObs(){const text=stripPrivate(document.getElementById('obs').value.trim());if(!text)return alert('內容空白');
+ db.unshift({id:'obs_'+Date.now().toString(36),project:document.getElementById('proj').value||'default',type:document.getElementById('type').value,session:sessionNo||1,time:new Date().toISOString(),text});save();
+ document.getElementById('searchOut').textContent='已儲存，ID 可引用：claude-mem://'+db[0].id;}
+function seed(){[['decision 決策','我們選 SQLite WAL mode 做本機持久化，因為讀寫可並行。'],['bugfix 修復','修好登入 token 過期未刷新：攔截 401 後自動 refresh 再重送。'],['discovery 發現','專案用 Bun 跑 worker，冷啟動比 Node 快。'],['feature 功能','新增 mem-search 三層搜尋，先索引後拉全文省 token。']].forEach((x,i)=>db.unshift({id:'obs_seed'+Date.now().toString(36)+i,project:'my-project',type:x[0],session:1,time:new Date().toISOString(),text:x[1]}));save()}
+function render(){document.getElementById('stats').textContent='共 '+db.length+' 筆 observation｜專案 '+new Set(db.map(x=>x.project)).size+' 個｜目前會話 #'+(sessionNo||'—');
+ document.getElementById('list').innerHTML=db.slice(0,12).map(x=>`<div class="item"><span class="tag">${esc(x.type)}</span><span class="tag">${esc(x.project)}</span><p>${esc(x.text)}</p><p class="small">${x.id}｜會話 #${x.session}｜${x.time.slice(0,19).replace('T',' ')}</p><button class="alt" onclick="forget('${x.id}')">forget 刪除</button></div>`).join('')||'<p>尚無記憶，新增一筆或載入範例。</p>';
+ document.getElementById('mywork').innerHTML=[['🎯 Focus areas','專案：'+([...new Set(db.map(x=>x.project))].join('、')||'—')],['📋 Requests','observation 總數 '+db.length],['🔎 Find work','用上方②搜尋全部記憶'],['⚙️ Machine and sync','本頁存 localStorage；原版 ~/.claude-mem，Cloud Sync opt-in']].map(x=>`<div class="item"><b>${x[0]}</b><p>${esc(x[1])}</p></div>`).join('');}
+function forget(id){db=db.filter(x=>x.id!==id);save()}
+function tokens(s){return Math.max(1,Math.round(s.length/2))}
+function doSearch(){const q=document.getElementById('q').value.toLowerCase();
+ lastHits=db.filter(x=>!q||(x.text+x.type+x.project).toLowerCase().includes(q));
+ document.getElementById('searchOut').textContent='第1層 search 索引（'+lastHits.length+' 筆，每筆約 50-100 tokens）：\n'+(lastHits.map(x=>'['+x.id+'] '+x.type+'｜'+x.project+'｜'+x.text.slice(0,40)+'…（索引約 '+Math.min(100,Math.max(50,tokens(x.text.slice(0,40))))+' tokens）').join('\n')||'無結果，換關鍵字或先新增記憶。');
+ document.getElementById('detail').innerHTML=lastHits.map(x=>`<button onclick="detail('${x.id}')">第3層 get_observations：${x.id}</button>`).join('');}
+function doTimeline(){const hits=lastHits.length?lastHits:db;const sorted=[...hits].sort((a,b)=>a.time.localeCompare(b.time));
+ document.getElementById('searchOut').textContent='第2層 timeline（時間軸上下文）：\n'+sorted.map(x=>x.time.slice(0,19).replace('T',' ')+' 會話#'+x.session+' ['+x.id+'] '+x.text.slice(0,60)).join('\n');}
+function detail(id){const x=db.find(v=>v.id===id);if(!x)return;
+ document.getElementById('searchOut').textContent='第3層 get_observations 全文（約 '+Math.min(1000,Math.max(500,tokens(x.text)*8))+' tokens 量級）：\nID: '+x.id+'\n類型: '+x.type+'\n專案: '+x.project+'\n會話: #'+x.session+'\n時間: '+x.time+'\n內容: '+x.text;}
+function startSession(){sessionNo++;localStorage.setItem(KEY+'-sess',sessionNo);
+ const idx=db.slice(0,8).map(x=>'['+x.id+'] '+x.type+'：'+x.text.slice(0,50)).join('\n');
+ document.getElementById('sessionOut').textContent='▶ 會話 #'+sessionNo+' 開始（SessionStart hook 模擬）\n注入精簡索引（progressive disclosure，細節按需拉）：\n'+(idx||'（尚無記憶 — 原版也是第二個會話起才注入）')+'\n\n試著在②搜尋剛才存的關鍵字，驗證跨會話找回。';render();}
+function endSession(){const mine=db.filter(x=>x.session===sessionNo);
+ document.getElementById('sessionOut').textContent='■ 會話 #'+sessionNo+' 結束（SessionEnd 模擬）\nObserver summary：本會話新增 '+mine.length+' 筆 observation'+(mine.length?'，重點：'+mine.map(x=>x.text.slice(0,30)).join('；'):'')+'\n下個會話將自動注入上述索引。';}
+function installCmd(){const v=document.getElementById('agent').value;const map={
+ npx:'npx claude-mem install\n# 安裝器偵測本機 agents 並詢問設定；之後正常工作即可\nnpx claude-mem start && npx claude-mem status',
+ plugin:'/plugin marketplace add thedotmack/claude-mem\n/plugin install claude-mem\n# 重啟 Claude Code，舊會話 context 自動出現',
+ opencode:'npx claude-mem install --ide opencode\n# 需 OpenCode 1.3.4+，安裝後重啟',
+ openclaw:'curl -fsSL https://install.cmem.ai/openclaw.sh | bash\n# 或輕量版：openclaw plugins install @claude-mem/claude-mem-lite --accept-capabilities',
+ mcp:'{\n  "mcpServers": {\n    "claude-mem": { "command": "npx", "args": ["-y", "claude-mem", "mcp"] }\n  }\n}',
+ hosted:'# Hosted Streamable HTTP MCP：https://cmem.ai/api/mcp\n# OAuth 2.1 PKCE 互動授權，或靜態 header：Authorization: Bearer ${CLAUDE_MEM_MCP_TOKEN}'};
+ document.getElementById('installOut').textContent=map[v];}
+function exportJSON(){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(db,null,2)],{type:'application/json'}));a.download='claude-mem-export.json';a.click()}
+function importJSON(e){const f=e.target.files[0];if(!f)return;f.text().then(t=>{const arr=JSON.parse(t);if(Array.isArray(arr)){db=arr.concat(db);save();alert('匯入 '+arr.length+' 筆')}}).catch(()=>alert('JSON 格式錯誤'))}
+document.getElementById('cov').innerHTML=COV.map((c,i)=>`<tr><td>${i+1}</td><td>${esc(c[0])}<br><span class="small">${c[2]}</span></td><td class="${c[1]==='已做'?'ok':c[1]==='mock'?'mock':c[1]==='子集'?'sub2':'blocked'}">${c[1]}</td></tr>`).join('');
+render();installCmd();
+</script></body></html>
